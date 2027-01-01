@@ -29,4 +29,11 @@ Only server admins can use `/ask` at first. To allow others: Discord > Server Se
 
 Never put a token, key or password in these files or on GitHub.
 
-The Discord agent replies by itself only while the office page is open and **Reply by itself** is ticked.
+## The bot that talks by itself
+It must stay connected, so it runs on a computer or server that is always on, not on Vercel.
+1. `cp .env.example .env`, then fill in the token and an AI key
+2. Try it: `npm install && npm run bot`. Stop it with Ctrl+C
+3. Always on: `bash bot-install.sh`
+
+See what it does: `journalctl --user -u office-bot -f`. Stop it: `systemctl --user disable --now office-bot`.
+Run it in one place only, and leave **Reply by itself** on the page off, or people get two answers.

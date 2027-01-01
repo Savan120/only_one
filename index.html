@@ -415,7 +415,7 @@ function drawChat(box){
  if(!C.on){if(!box.firstChild){const d=el("div","idle");d.append(el("b","","Not connected to Discord"),"Type your office password under Discord, below the office, and press Connect.",el("p"),btn("Go to Discord",()=>{$("dc").scrollIntoView({behavior:"smooth"});$("pw").focus({preventScroll:true})},"go"));box.append(d)}return}
  if(!box.firstChild){
   const e=el("div","ch"),nav=el("nav"),m=el("main"),top=el("div","top"),ms=el("div","ms"),wr=el("div","wr"),sel=el("select"),lab=el("label"),ck=el("input"),ta=el("textarea");
-  sel.setAttribute("aria-label","Channel");sel.onchange=()=>openChannel(sel.value);ck.type="checkbox";ck.onchange=()=>setAuto(ck.checked);lab.append(ck,"Reply by itself");top.append(el("b"),sel,lab);
+  sel.setAttribute("aria-label","Channel");sel.onchange=()=>openChannel(sel.value);ck.type="checkbox";ck.onchange=()=>setAuto(ck.checked);lab.append(ck,"Reply by itself");lab.title="Only while this page is open. Leave it off when the bot program is running";top.append(el("b"),sel,lab);
   ta.setAttribute("aria-label","Reply");ta.placeholder="Press Reply next to a message, or give a task below the office";ta.oninput=()=>{C.draft=ta.value;buttons()};
   const act=el("div","act");act.append(btn("Send",()=>sendDraft(),"go"),btn("Clear",()=>{C.draft="";C.to=null;drawPC()}));wr.append(el("p"),ta,act);m.append(top,ms,wr);e.append(nav,m);box.append(e);C.sig=""}
  const [nav,m]=box.firstChild.children,[top,ms,wr]=m.children,[title,sel,lab]=top.children,[info,ta,act]=wr.children;
@@ -447,7 +447,7 @@ function setAuto(on){if(on&&!C.channel)return;C.auto=on;C.seen=C.list.length?C.l
 /* New messages while the page is open. At most 30 replies an hour by itself. */
 async function look_(){
  if(!C.on||C.writing||!C.channel||!(C.auto||zoom===3&&!document.hidden))return;await refresh();if(!C.auto||C.writing||C.err)return;
- const fresh=C.list.filter(x=>!x.bot&&x.text&&newer(x.id,C.seen));if(!fresh.length)return;C.seen=C.list[C.list.length-1].id;
+ const fresh=C.list.filter(x=>!x.bot&&x.text&&newer(x.id,C.seen)&&!C.list.some(y=>y.bot&&y.toId===x.id));if(!fresh.length)return;C.seen=C.list[C.list.length-1].id;
  C.times=C.times.filter(t=>t>Date.now()-36e5);if(C.times.length>=30)return state("Paused: 30 replies in the last hour");
  const x=fresh[fresh.length-1];C.times.push(Date.now());if(await write(x.id,"",true)){if(C.auto)await sendDraft()}else if(C.auto){C.to=null;state("Read it. No reply needed for "+x.who)}}
 setInterval(look_,12000);

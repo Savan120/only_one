@@ -2,5 +2,6 @@
   "name": "my-agent-office",
   "private": true,
   "type": "module",
-  "dependencies": { "@vercel/functions": "^3.0.0" }
+  "scripts": { "bot": "node bot.mjs" },
+  "dependencies": { "@vercel/functions": "^3.0.0", "ws": "^8.18.0" }
 }
