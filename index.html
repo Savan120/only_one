@@ -1,0 +1,280 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>My Agent Office</title>
+<meta name="claude:search" content="A real-time 3D office you can rotate and zoom, with four Claude agents: developer, sales person, GitHub manager, and a Discord and email writer. Give a task and read the work on their computer screen. Free agents go to the pantry or gaming room.">
+<style>
+:root{--bg:#f3f1ec;--card:#fff;--ink:#1d2721;--mute:#5d675f;--line:#d8d5cc;--acc:#3f6b52}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121613;--card:#1b211d;--ink:#e9ede9;--mute:#9ca89f;--line:#323b34;--acc:#8cc3a2;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#121613;--card:#1b211d;--ink:#e9ede9;--mute:#9ca89f;--line:#323b34;--acc:#8cc3a2;color-scheme:dark}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.45 system-ui,sans-serif;padding:16px}
+main{max-width:1100px;margin:auto}h1{margin:0;font-size:1.5rem}.mute{color:var(--mute);font-size:.86rem;margin:4px 0}
+#stage{position:relative;height:min(72vh,640px);min-height:360px;border-radius:14px;overflow:hidden;background:#1a1d22;margin-top:10px}
+#stage canvas{display:block;touch-action:none;cursor:grab}#stage:after{content:"";position:absolute;inset:0;pointer-events:none;box-shadow:inset 0 0 120px #0007}
+.tag{position:absolute;transform:translate(-50%,-100%);pointer-events:none;background:#fffffff0;color:#17202e;border-radius:8px;padding:2px 9px;font-size:11px;font-weight:700;text-align:center;white-space:nowrap;z-index:1}.tag i{display:block;font-style:normal;font-weight:500;color:#55605a}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin-top:10px}
+input,select,button{font:inherit;color:var(--ink);background:var(--card);border:1px solid var(--line);border-radius:8px;padding:8px 10px}button{cursor:pointer;font-weight:600}input{flex:1;min-width:200px}
+button[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var(--acc)}
+#screen{margin-top:12px;border:9px solid #23272b;border-radius:14px;background:#10161f;color:#e3e9f2;padding:14px;min-height:200px}
+#screen pre{white-space:pre-wrap;overflow-wrap:anywhere;font:13px/1.6 ui-monospace,monospace;max-height:340px;overflow:auto;margin:8px 0}
+#screen button{background:#222c3b;color:#e3e9f2;border-color:#3b475a}
+</style>
+</head>
+<body>
+<main>
+<h1>My Agent Office</h1>
+<p class="mute">Drag to rotate, scroll or pinch to zoom, click a person or computer to see the screen. Nothing is sent to email, Discord or GitHub.</p>
+<div id="stage"></div>
+<div class="row" id="views"></div>
+<div class="row" id="lens"><button type="button" id="sound" aria-pressed="false">Sound: off</button></div>
+<div class="row" id="team"></div>
+<form class="row" id="form">
+ <select id="who" aria-label="Agent"></select>
+ <input id="what" aria-label="Task" placeholder="Give a task, example: Write a welcome message for new Discord members" required>
+ <button>Give task</button>
+</form>
+<div id="screen"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+const P=[
+ {name:"Developer",short:"Dev",shirt:"#2f5fd0",hair:"#2b1d14",skin:"#c98e66",desk:[2,9.2],lane:5.7,room:"game",door:17.5,spot:[18.4,3.9],
+  role:"You are a software developer. Reply with working code and a few short lines of explanation."},
+ {name:"Sales person",short:"Sales",shirt:"#d2691e",hair:"#111111",skin:"#e0ac84",desk:[7,9.2],lane:10.8,room:"pantry",door:4.5,spot:[3.2,2.4],
+  role:"You are a sales person. Write clear, friendly sales messages, quotes and follow-ups. Use [brackets] for facts you were not given."},
+ {name:"GitHub manager",short:"GitHub",shirt:"#1d7a55",hair:"#5a3a1a",skin:"#b97f58",desk:[2,13],lane:5.7,room:"game",door:17.5,spot:[20.4,3.9],
+  role:"You manage a GitHub repository. Write issues, pull request descriptions, review checklists and release notes. You cannot see the repository, so do not claim to have checked it."},
+ {name:"Discord and email",short:"Messages",shirt:"#8e4ec6",hair:"#3a1f0f",skin:"#d79b72",desk:[7,13],lane:10.8,room:"pantry",door:4.5,spot:[5.2,5.2],
+  role:"You write Discord posts and replies and email messages. Give a ready draft. Use [brackets] for facts you were not given. You cannot send anything."}];
+const S={sel:0,agents:[{task:"Sample: build the contact page",out:"",busy:true,until:Date.now()+45000},{task:"Sample: prepare a price quote",out:"",busy:true,until:Date.now()+25000},{},{}]};
+const A=S.agents;
+
+let T=window.THREE,renderer,scene,camera,controls,monitors=[],clickables=[];
+const people=P.map((p,w)=>({status:""}));
+const mats={};
+function M(color,rough=.7,metal=0,extra){const k=color+rough+metal;if(!extra&&mats[k])return mats[k];const m=new T.MeshStandardMaterial({color,roughness:rough,metalness:metal,...extra});m.color.convertSRGBToLinear();if(extra&&extra.emissive)m.emissive.convertSRGBToLinear();if(!extra)mats[k]=m;return m}
+function mesh(geo,mat,x,y,z,parent=scene){const m=new T.Mesh(geo,mat);m.position.set(x,y,z);m.castShadow=m.receiveShadow=true;parent.add(m);return m}
+const box=(x,y,z,w,h,d,mat,parent)=>mesh(new T.BoxGeometry(w,h,d),mat,x+w/2,y+h/2,z+d/2,parent);
+const cyl=(x,y,z,r1,r2,h,mat,parent)=>mesh(new T.CylinderGeometry(r1,r2,h,24),mat,x,y+h/2,z,parent);
+const ball=(x,y,z,r,mat,parent)=>mesh(new T.SphereGeometry(r,24,18),mat,x,y,z,parent);
+function canvasTex(w,h,draw){const c=document.createElement("canvas");c.width=w;c.height=h;draw(c.getContext("2d"),w,h);const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;t.anisotropy=8;return t}
+const wood=(base,rx,ry)=>{const t=canvasTex(512,512,g=>{g.fillStyle=base;g.fillRect(0,0,512,512);for(let i=0;i<16;i++){const y=i*32,off=(i*173)%512;g.fillStyle=`rgba(${i%3?255:60},${i%3?240:40},${i%3?210:20},.07)`;g.fillRect(0,y,512,32);g.fillStyle="#0003";g.fillRect(0,y,512,1.5);g.fillRect(off,y,1.5,32);for(let k=0;k<25;k++){g.fillStyle="#0000000c";g.fillRect((k*97+i*53)%512,y+(k*13)%31,60,1)}}});t.wrapS=t.wrapT=T.RepeatWrapping;t.repeat.set(rx,ry);return t};
+function sign(x,y,z,label){const t=canvasTex(512,96,g=>{g.fillStyle="#3f5f4c";g.fillRect(0,0,512,96);g.fillStyle="#fff";g.font="700 46px system-ui";g.textAlign="center";g.textBaseline="middle";g.fillText(label,256,50)});const s=new T.Sprite(new T.SpriteMaterial({map:t}));s.scale.set(2.6,.49,1);s.position.set(x,y,z);scene.add(s)}
+function plant(x,z,s=1){cyl(x,0,z,.28*s,.2*s,.55*s,M("#d8d2c6",.5));const leaf=M("#3f7d48",.6);for(let i=0;i<16;i++){const a=i*2.4,r=.1+(i%4)*.08;const l=ball(x+Math.cos(a)*r*s,(.7+(i%5)*.17)*s,z+Math.sin(a)*r*s,.17*s,leaf);l.scale.set(.6,1.3,.35);l.rotation.set(Math.sin(a)*.5,a,Math.cos(a)*.5)}}
+function chair(x,z,ry,color){const g=new T.Group();g.position.set(x,0,z);g.rotation.y=ry;scene.add(g);const f=M(color,.85),m=M("#1c1e22",.35,.7);box(-.42,.62,-.4,.84,.16,.8,f,g);box(-.4,.95,.36,.8,.9,.12,f,g);box(-.05,.72,.38,.1,.4,.05,m,g);cyl(0,.1,0,.07,.07,.52,m,g);for(let i=0;i<5;i++){const a=i*1.2566,leg=box(-.04,.08,0,.08,.06,.46,m,g);leg.position.set(Math.sin(a)*.22,.11,Math.cos(a)*.22);leg.rotation.y=a}}
+function armchair(x,z,ry){const g=new T.Group();g.position.set(x,0,z);g.rotation.y=ry;scene.add(g);const f=M("#6f9479",.95);box(-.6,.3,-.55,1.2,.35,1.1,f,g);box(-.6,.6,.35,1.2,.75,.25,f,g);for(const s of [-.65,.45])box(s,.55,-.55,.2,.35,.9,f,g);for(const [a,b] of [[-.5,-.45],[.5,-.45],[-.5,.45],[.5,.45]])cyl(a,0,b,.04,.03,.3,M("#8a6440",.5),g)}
+
+function buildRoom(){
+ const plank=(x,z,w,d,c,r=.55)=>{const m=mesh(new T.PlaneGeometry(w,d),new T.MeshStandardMaterial({map:wood(c,w/5,d/5),roughness:r,metalness:.05}),x+w/2,0,z+d/2);m.rotation.x=-Math.PI/2;return m};
+ box(0,-.5,0,24,.49,16,M("#8f7151",.8));
+ plank(0,0,24,16,"#cfc4b0",.4);plank(0,0,7,7,"#c3d3ca",.25);plank(7,0,8,7,"#b79f7f");plank(15,0,9,7,"#393551",.9);plank(17,8.5,7,7.5,"#b58a5c");
+ const wall=M("#ebe7de",.9),trim=M("#b98d60",.5);
+ box(-.3,0,-.3,15.3,3.8,.3,wall);box(15,0,-.3,9,3.8,.3,M("#4d4874",.9));box(-.3,3.8,-.3,24.3,.12,.34,trim);
+ box(-.3,0,0,.3,3.8,16,wall);box(-.34,3.8,0,.38,.12,16,trim);
+ const sky=new T.MeshBasicMaterial({map:canvasTex(256,256,g=>{const gr=g.createLinearGradient(0,0,0,256);gr.addColorStop(0,"#8ec5f0");gr.addColorStop(1,"#fbe6c4");g.fillStyle=gr;g.fillRect(0,0,256,256);g.fillStyle="#7f93a8";for(let i=0;i<14;i++)g.fillRect(i*20,170+(i*37)%60,16,90)})}),frame=M("#3c4248",.3,.8);
+ for(let z=7.6;z<15.5;z+=2){mesh(new T.PlaneGeometry(1.75,2.2),sky,.02,2.2,z+.88).rotation.y=Math.PI/2;for(const y of [1.07,2.2,3.28])box(0,y,z,.1,.07,1.76,frame);for(const o of [0,.85,1.7])box(0,1.07,z+o,.1,2.28,.07,frame)}
+ const glass=new T.MeshStandardMaterial({color:"#cfeaf0",transparent:true,opacity:.2,roughness:.05,metalness:.6,depthWrite:false});
+ const partition=(x,z,w,d)=>{box(x,0,z,w,.5,d,trim);const g=box(x+(w>d?0:.07),.5,z+(w>d?.07:0),w>d?w:.06,1.1,w>d?.06:d,glass);g.castShadow=false;box(x,1.6,z,w,.07,d,frame)};
+ partition(6.9,0,.2,7);partition(14.9,0,.2,7);
+ for(const [a,b] of [[0,4],[5,10],[12,17],[18,24]])partition(a,6.9,b-a,.2);
+ sign(2,2.5,7,"PANTRY");sign(8.5,2.5,7,"MEETING ROOM");sign(20.5,2.5,7,"GAMING ROOM");
+ /* pantry */
+ const cab=M("#a97c50",.55),steel=M("#c9ced4",.22,.9),black=M("#22252a",.35,.5);
+ box(.3,0,.2,4.5,1.05,1,cab);box(.25,1.05,.15,4.6,.1,1.1,M("#e9e6e0",.2,.1));box(.3,2.3,0,4.5,1,.5,cab);
+ box(.6,1.15,.35,.9,.9,.6,black);box(.75,1.7,.94,.6,.18,.03,steel);
+ ["#ffffff","#e8a33d","#d8594c","#ffffff"].forEach((c,i)=>cyl(2.1+i*.45,1.15,.8,.13,.11,.28,M(c,.25)));
+ box(5.3,0,.2,1.2,2.8,1,steel);box(6.38,1,1.2,.06,1.1,.08,black);
+ cyl(3.1,.9,4.2,.95,.95,.1,M("#f4efe6",.25));cyl(3.1,0,4.2,.1,.1,.9,steel);cyl(3.1,0,4.2,.5,.55,.06,steel);
+ for(const [x,z] of [[1.6,4.2],[4.6,4.2],[3.1,5.7]]){cyl(x,.65,z,.36,.36,.14,M("#6f9479",.9));cyl(x,0,z,.06,.1,.65,steel)}
+ cyl(2.8,1,4,.12,.1,.24,M("#ffffff",.2));plant(.6,6.2);
+ /* meeting room */
+ box(8.3,1,.02,5.4,2.1,.1,black);box(8.4,1.1,.13,5.2,1.9,.02,M("#0c1622",.08,.4));
+ box(8.5,.88,2.6,5.2,.12,1.7,new T.MeshStandardMaterial({map:wood("#b9854f",2,1),roughness:.25}));for(const x of [9.2,12.8])box(x,0,3.1,.18,.88,.7,black);
+ for(const x of [9.4,11.1,12.8]){chair(x,2,Math.PI,"#2c3036");chair(x,4.9,0,"#2c3036")}
+ for(let x=9.3;x<13.5;x+=1.4){const c=cyl(x,1,3,.08,.07,.24,new T.MeshStandardMaterial({color:"#dff",transparent:true,opacity:.45,roughness:.02}));c.castShadow=false}
+ /* gaming room */
+ box(17.5,.9,.02,4,2.2,.1,black);
+ const art=canvasTex(512,270,g=>{const gr=g.createLinearGradient(0,0,0,270);gr.addColorStop(0,"#1b1450");gr.addColorStop(1,"#ff5fa2");g.fillStyle=gr;g.fillRect(0,0,512,270);g.fillStyle="#ffd36b";g.beginPath();g.arc(256,150,60,0,7);g.fill();g.fillStyle="#12102a";g.fillRect(0,190,512,80);g.strokeStyle="#7cf0d0";g.lineWidth=2;for(let i=-6;i<=6;i++){g.beginPath();g.moveTo(256+i*14,190);g.lineTo(256+i*90,270);g.stroke()}for(const y of [200,215,238]){g.beginPath();g.moveTo(0,y);g.lineTo(512,y);g.stroke()}});
+ mesh(new T.PlaneGeometry(3.8,2),new T.MeshBasicMaterial({map:art}),19.5,2,.13);
+ box(17.8,0,.25,3.4,.6,.8,M("#25283a",.4));box(18.9,.6,.4,1.2,.14,.4,M("#eee",.3));
+ const sofa=M("#6a50b5",.95);box(17.4,.15,3.5,4.2,.5,1.5,sofa);box(17.4,.65,4.65,4.2,.9,.35,sofa);box(17.4,.65,3.5,.3,.4,1.15,sofa);box(21.3,.65,3.5,.3,.4,1.15,sofa);
+ for(const [x,c] of [[22,"#d8483f"],[23,"#2f7fd0"]]){box(x,0,.3,.85,2.4,.9,M(c,.35,.2));box(x+.1,1.35,1.21,.65,.6,.03,M("#113",.2,0,{emissive:"#6ff",emissiveIntensity:.7}));box(x+.1,1.05,1.2,.65,.1,.25,black)}
+ box(15.4,.8,3.9,1.3,.18,2.3,M("#1f7a50",.9));box(15.4,.98,5.02,1.3,.22,.04,M("#fff",.5));for(const z of [4.1,5.9])box(15.9,0,z,.25,.8,.15,black);
+ for(const [x,c] of [[16.4,"#ff4fa3"],[21.8,"#4fd8ff"]]){const l=new T.PointLight(c,.8,7,2);l.position.set(x,2.6,1.5);scene.add(l)}
+ plant(23.4,6.2);
+ /* phone booths */
+ const sage=M("#7d9c81",.75);
+ for(const z of [9.2,12]){box(13.4,0,z,.18,2.9,1.8,sage);box(13.4,2.9,z,1.8,.2,1.8,sage);box(13.4,0,z,1.8,2.9,.12,sage);box(13.4,0,z+1.68,1.8,2.9,.12,sage);box(13.4,0,z,1.8,.1,1.8,trim);const d=box(15.14,.1,z+.12,.04,2.8,1.56,glass);d.castShadow=false;box(13.58,1.2,z+.12,.6,.1,1.56,cab);cyl(14.4,.1,z+.9,.28,.34,.65,black);ball(14.4,2.78,z+.9,.12,M("#fff",.5,0,{emissive:"#ffd9a0",emissiveIntensity:1}))}
+ sign(15.4,3.6,12,"PHONE BOOTHS");
+ /* library */
+ box(23.2,0,8.8,.7,2.6,3.8,cab);
+ for(let s=0;s<3;s++){box(23.1,.4+s*.75,8.9,.12,.06,3.6,trim);for(let i=0;i<20;i++)box(23.08,.46+s*.75,8.98+i*.17,.14,.4+((i*7+s)%4)*.06,.13,M(["#c0504d","#3f6b9a","#d9a441","#4d8a55","#e6dfd2"][(i+s*2)%5],.7))}
+ armchair(18.7,11,-Math.PI/2);armchair(21.5,10.6,0);armchair(20,14,0);
+ cyl(20.2,.55,12.2,.6,.6,.08,M("#b9854f",.3));cyl(20.2,0,12.2,.08,.3,.55,black);box(20,.63,12,.4,.08,.3,M("#c0504d",.7));
+ cyl(22.6,0,13.6,.3,.3,.06,black);cyl(22.6,0,13.6,.04,.04,2.4,black);cyl(22.6,2.2,13.6,.2,.4,.45,M("#f6e6c8",.8,0,{emissive:"#ffca7a",emissiveIntensity:.6}));
+ const lamp=new T.PointLight("#ffc27a",.9,8,2);lamp.position.set(22.4,2.2,13.4);scene.add(lamp);
+ plant(23.3,15.2,1.5);plant(17.5,9);sign(20.5,3.3,15,"QUIET LIBRARY");
+ plant(.6,7.6,1.3);plant(11.8,15.2,1.5);
+ box(11.5,0,11.8,.9,1.3,1.8,M("#3a3e44",.4,.3));box(11.6,1.3,12,.7,.2,1.4,black);box(11.7,1.5,12.3,.5,.05,.8,M("#fff",.6));
+}
+function buildDesk(p,w){
+ const [x,z]=p.desk,black=M("#1e2126",.3,.6);
+ box(x,.92,z,2.4,.12,1.15,new T.MeshStandardMaterial({map:wood("#c29260",1,.5),roughness:.35}));
+ for(const a of [.08,2.22])box(x+a,0,z+.1,.1,.92,.95,black);
+ box(x+1,1.04,z+.2,.4,.04,.3,black);box(x+1.16,1.04,z+.25,.08,.35,.06,black);
+ const hit=box(x+.45,1.35,z+.22,1.5,.92,.07,black);hit.userData.w=w;
+ const c=document.createElement("canvas");c.width=512;c.height=300;const t=new T.CanvasTexture(c);t.encoding=T.sRGBEncoding;
+ const sc=mesh(new T.PlaneGeometry(1.4,.82),new T.MeshBasicMaterial({map:t,toneMapped:false}),x+1.2,1.81,z+.295);sc.userData.w=w;sc.castShadow=false;
+ monitors[w]={c,t,key:null};clickables.push(hit,sc);
+ box(x+.75,1.04,z+.72,.9,.04,.28,M("#dfe3e8",.4,.4));const mouse=ball(x+1.9,1.07,z+.85,.07,M("#dfe3e8",.3));mouse.scale.set(1,.6,1.4);
+ cyl(x+.25,1.04,z+.8,.1,.09,.24,M(p.shirt,.3));box(x+1.9,.15,z+.25,.35,.7,.75,black);
+ chair(x+1.2,z+1.9,0,"#30343c");
+}
+function buildPerson(p,w){
+ const skin=M(p.skin,.65),shirt=M(p.shirt,.85),pants=M("#2d3548",.9),hair=M(p.hair,.6),dark=M("#15171a",.4);
+ const g=new T.Group(),up=new T.Group();scene.add(g);g.add(up);
+ const limb=(parent,x,y,len,r,mat)=>{const piv=new T.Group();piv.position.set(x,y,0);parent.add(piv);cyl(0,-len,0,r,r*.82,len,mat,piv);ball(0,0,0,r,mat,piv);const end=new T.Group();end.position.y=-len;piv.add(end);return [piv,end]};
+ const legs=[-.17,.17].map(x=>{const [hip,knee]=limb(up,x,1.05,.52,.14,pants);const [k,foot]=limb(knee,0,0,.48,.115,pants);box(-.11,-.06,-.09,.22,.13,.34,dark,foot);return {hip,k}});
+ const torso=cyl(0,1.02,0,.34,.27,.75,shirt,up);torso.scale.z=.65;const sh=ball(0,1.76,0,.34,shirt,up);sh.scale.set(1,.45,.65);
+ const arms=[-.4,.4].map(x=>{const [s,e]=limb(up,x,1.7,.42,.1,shirt);const [f,hand]=limb(e,0,0,.4,.075,skin);ball(0,0,0,.085,skin,hand);return {s,f}});
+ cyl(0,1.86,0,.09,.09,.14,skin,up);ball(0,2.17,0,.25,skin,up);
+ const cap=mesh(new T.SphereGeometry(.268,24,18,0,6.284,0,1.5),hair,0,2.2,-.01,up);cap.rotation.x=-.35;
+ for(const x of [-.09,.09])ball(x,2.18,.232,.026,dark,up);box(-.07,2.05,.228,.14,.022,.02,M("#8a4136",.6),up);
+ const phone=box(-.09,1.33,.36,.18,.3,.04,M("#111",.15,.5,{emissive:"#5fd0ff",emissiveIntensity:.35}),up);phone.rotation.x=-.6;
+ const pad=box(-.23,1.3,.38,.46,.12,.22,M("#f2f2f2",.35),up);
+ g.traverse(o=>{if(o.isMesh){o.userData.w=w;clickables.push(o)}});
+ const [x,z]=p.desk,seat=[x+1.2,z+1.9],route=[seat,[p.lane,seat[1]],[p.lane,7.9],[p.door,7.9],[p.door,6.2],p.spot];
+ const at=A[w].busy?0:route.length-1,tag=document.createElement("div");tag.className="tag";tag.append(p.short,document.createElement("i"));$("stage").append(tag);
+ Object.assign(people[w],{g,up,legs,arms,phone,pad,route,tag,i:at,x:route[at][0],z:route[at][1],ry:0});
+}
+const VIEWS={Overview:[12,0,8,34],"Work desks":[5.5,1,12,17],Pantry:[3.5,1,3.5,14],"Meeting room":[11,1,3.5,14],"Gaming room":[19.5,1,3.5,15],Library:[20.5,1,12,14]};
+let fly=null,lens=35;
+const focal=mm=>camera.getFocalLength?(camera.setFocalLength(mm),camera.updateProjectionMatrix()):0;
+function view(name,mm=lens){
+ const [x,y,z,dist]=VIEWS[name];current=name;lens=mm;focal(mm);
+ const fit=Math.max(1,1.5/camera.aspect),d=dist*fit*mm/35;
+ const dir=new T.Vector3(.55,.72,.78).normalize();
+ fly={target:new T.Vector3(x,y,z),pos:new T.Vector3(x,y,z).addScaledVector(dir,d)};
+ for(const b of $("views").children)b.setAttribute("aria-pressed",b.textContent===name);
+ for(const b of $("lens").querySelectorAll("[data-mm]"))b.setAttribute("aria-pressed",+b.dataset.mm===mm);
+}
+let current="Overview";
+function init3d(){
+ if(!T||!T.OrbitControls)throw new Error("3D library did not load");
+ renderer=new T.WebGLRenderer({antialias:true});renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+ renderer.shadowMap.enabled=true;renderer.shadowMap.type=T.PCFSoftShadowMap;renderer.outputEncoding=T.sRGBEncoding;renderer.toneMapping=T.ACESFilmicToneMapping;renderer.toneMappingExposure=1.1;
+ $("stage").prepend(renderer.domElement);
+ scene=new T.Scene();scene.background=new T.Color("#262a31");scene.fog=new T.Fog("#262a31",60,140);
+ /* soft studio environment for reflections */
+ const env=new T.Scene();env.background=new T.Color("#6f7580");
+ for(const [c,x,y,z,s] of [["#ffffff",0,10,0,8],["#ffe2b8",10,3,4,5],["#b8d6ff",-10,4,-3,6]]){const m=new T.Mesh(new T.BoxGeometry(s,s,s),new T.MeshBasicMaterial({color:c}));m.position.set(x,y,z);env.add(m)}
+ scene.environment=new T.PMREMGenerator(renderer).fromScene(env,.04).texture;
+ scene.add(new T.HemisphereLight("#dfeaff","#6b5844",.35));
+ const sun=new T.DirectionalLight("#ffe6c2",1.5);sun.position.set(2,22,24);sun.target.position.set(12,0,8);scene.add(sun,sun.target);
+ sun.castShadow=true;sun.shadow.mapSize.set(2048,2048);sun.shadow.bias=-.0004;sun.shadow.normalBias=.02;sun.shadow.radius=4;
+ Object.assign(sun.shadow.camera,{left:-19,right:19,top:19,bottom:-19,near:1,far:70});
+ camera=new T.PerspectiveCamera(40,1,.1,300);camera.filmGauge=35;
+ controls=new T.OrbitControls(camera,renderer.domElement);controls.enableDamping=true;controls.enablePan=false;
+ controls.minAzimuthAngle=-.15;controls.maxAzimuthAngle=1.45;controls.minPolarAngle=.35;controls.maxPolarAngle=1.38;controls.minDistance=5;controls.maxDistance=110;
+ controls.addEventListener("start",()=>fly=null);
+ buildRoom();P.forEach((p,w)=>{buildDesk(p,w);buildPerson(p,w)});
+ const resize=()=>{const s=$("stage");renderer.setSize(s.clientWidth,s.clientHeight);camera.aspect=s.clientWidth/s.clientHeight;camera.updateProjectionMatrix();view(current)};
+ addEventListener("resize",resize);resize();camera.position.copy(fly.pos);controls.target.copy(fly.target);
+ const ray=new T.Raycaster();let down;
+ renderer.domElement.addEventListener("pointerdown",e=>down=[e.clientX,e.clientY]);
+ renderer.domElement.addEventListener("pointerup",e=>{if(!down||Math.hypot(e.clientX-down[0],e.clientY-down[1])>6)return;const r=renderer.domElement.getBoundingClientRect();ray.setFromCamera({x:(e.clientX-r.left)/r.width*2-1,y:-(e.clientY-r.top)/r.height*2+1},camera);const h=ray.intersectObjects(clickables)[0];if(h)select(h.object.userData.w)});
+}
+function drawMonitor(w){
+ const m=monitors[w],a=A[w],on=people[w].status==="Working",key=on+"|"+a.task+"|"+(a.out||"").length;
+ if(m.key===key)return;m.key=key;
+ const g=m.c.getContext("2d");g.fillStyle=on?"#10203a":"#0b0d11";g.fillRect(0,0,512,300);
+ if(on){g.fillStyle="#55b7ff";g.fillRect(0,0,512,44);g.fillStyle="#06121f";g.font="700 26px system-ui";g.fillText(P[w].name,16,31);g.fillStyle="#dbe8ff";g.font="20px monospace";
+  const text=(a.out||a.task||"").replace(/\s+/g," "),lines=text.match(/.{1,40}/g)||[];lines.slice(-8).forEach((l,i)=>g.fillText(l,16,76+i*28))}
+ m.t.needsUpdate=true;
+}
+/* sound, made in the browser */
+let audio,soundOn=false,noise,nextKey=0,nextStep=0;
+function tick(freq,vol,dur,pan){const s=audio.createBufferSource(),f=audio.createBiquadFilter(),g=audio.createGain(),p=audio.createStereoPanner();s.buffer=noise;f.type="bandpass";f.frequency.value=freq;p.pan.value=pan;g.gain.setValueAtTime(vol,audio.currentTime);g.gain.exponentialRampToValueAtTime(.0001,audio.currentTime+dur);s.connect(f).connect(g).connect(p).connect(audio.destination);s.start(0,Math.random());s.stop(audio.currentTime+dur)}
+let hum;
+$("sound").onclick=()=>{
+ if(!audio){const C=window.AudioContext||window.webkitAudioContext;if(!C)return;audio=new C();noise=audio.createBuffer(1,audio.sampleRate*2,audio.sampleRate);const d=noise.getChannelData(0);for(let i=0;i<d.length;i++)d[i]=Math.random()*2-1;const s=audio.createBufferSource(),f=audio.createBiquadFilter();hum=audio.createGain();s.buffer=noise;s.loop=true;f.type="lowpass";f.frequency.value=260;s.connect(f).connect(hum).connect(audio.destination);s.start()}
+ soundOn=!soundOn;audio.resume();hum.gain.value=soundOn?.06:0;$("sound").textContent="Sound: "+(soundOn?"on":"off");$("sound").setAttribute("aria-pressed",soundOn);
+};
+let last=0;
+function frame(now){
+ const dt=Math.min(.05,(now-last)/1000||0);last=now;const t=now/1000;
+ people.forEach((a,w)=>{
+  const p=P[w],goal=A[w].busy?0:a.route.length-1;
+  let [tx,tz]=a.route[a.i];
+  const way=Math.sign(goal-a.i);
+  if(way&&(Math.hypot(tx-a.x,tz-a.z)<.01||(a.dir&&way!==a.dir))){a.i+=way;[tx,tz]=a.route[a.i]}
+  a.dir=Math.sign(goal-a.i)||a.dir;
+  const dx=tx-a.x,dz=tz-a.z,d=Math.hypot(dx,dz),step=2.6*dt,walking=d>.01||a.i!==goal;
+  if(d<=step){a.x=tx;a.z=tz}else{a.x+=dx/d*step;a.z+=dz/d*step}
+  const work=!walking&&goal===0,free=!walking&&!work,game=free&&p.room==="game",sit=work||game;
+  const face=walking?Math.atan2(dx,dz):work||game?Math.PI:.5;
+  a.ry+=Math.atan2(Math.sin(face-a.ry),Math.cos(face-a.ry))*Math.min(1,dt*10);
+  a.g.position.set(a.x,0,a.z);a.g.rotation.y=a.ry;a.up.position.y=sit?-.27:walking?Math.abs(Math.sin(t*7))*.06:Math.sin(t*1.8+w)*.012;
+  a.legs.forEach((l,i)=>{const s=walking?Math.sin(t*7+i*Math.PI):0;l.hip.rotation.x=sit?-1.5:s*.6;l.k.rotation.x=sit?1.5:walking?Math.max(0,-s)*.8:0});
+  a.arms.forEach((m,i)=>{const s=walking?Math.sin(t*7+i*Math.PI+Math.PI):0;m.s.rotation.x=work?-.55:free?-.3:s*.5;m.f.rotation.x=work?-1.05+Math.sin(t*16+i*2.5)*.08:free?-1.4:-.2;m.s.rotation.z=free?(i?-.18:.18):0});
+  a.phone.visible=free&&!game;a.pad.visible=game;
+  const status=walking?"Walking":work?"Working":game?"Playing":"On mobile";
+  if(status!==a.status){a.status=status;a.tag.lastChild.textContent=status;team()}
+  drawMonitor(w);
+  const v=new T.Vector3(a.x,sit?2.55:2.75,a.z).project(camera),s=$("stage");
+  a.tag.style.display=v.z<1&&Math.abs(v.x)<1&&Math.abs(v.y)<1?"":"none";
+  a.tag.style.left=(v.x+1)/2*s.clientWidth+"px";a.tag.style.top=(1-v.y)/2*s.clientHeight+"px";
+  if(soundOn){const pan=Math.max(-1,Math.min(1,v.x));if(work&&now>nextKey){tick(2600+Math.random()*1500,.12,.03,pan);nextKey=now+70+Math.random()*180}if(walking&&now>nextStep){tick(170,.5,.09,pan);nextStep=now+420}}
+ });
+ if(fly){const k=1-Math.exp(-dt*4);camera.position.lerp(fly.pos,k);controls.target.lerp(fly.target,k);if(camera.position.distanceTo(fly.pos)<.02)fly=null}
+ controls.update();renderer.render(scene,camera);requestAnimationFrame(frame);
+}
+function select(w){S.sel=w;$("who").value=w;screen();team()}
+const where=w=>{const s=people[w].status;return s==="Working"?"at desk":s==="Walking"?"walking":P[w].room==="game"?"in gaming room":"in pantry"};
+function team(){P.forEach((p,w)=>{const b=$("team").children[w];b.textContent=p.name+": "+where(w);b.setAttribute("aria-pressed",S.sel===w)})}
+let refs;
+function screen(){
+ const w=S.sel,a=A[w],box=$("screen");
+ refs={h:document.createElement("strong"),pre:document.createElement("pre"),copy:document.createElement("button")};
+ refs.copy.type="button";refs.copy.textContent="Copy";
+ refs.copy.onclick=()=>navigator.clipboard.writeText(A[w].out).then(()=>refs.copy.textContent="Copied",()=>refs.copy.textContent="Select the text to copy");
+ box.replaceChildren(refs.h,refs.pre,refs.copy);paint();
+}
+function paint(){
+ const w=S.sel,a=A[w];
+ refs.h.textContent=P[w].name+"'s screen"+(a.task?": "+a.task:"");
+ refs.pre.textContent=a.out||(a.busy?(a.until?"Sample activity. Give a task to get real work from Claude.":"Claude is working..."):"No task yet. Give this agent a task.");
+ refs.copy.hidden=!a.out;
+}
+function select(w){S.sel=w;$("who").value=w;screen();team()}
+let sample=null;const ready=window.claude?.use?window.claude.use("sample").catch(()=>null):Promise.resolve(null);
+async function run(w,task){
+ const a=A[w],job=(a.job||0)+1;Object.assign(a,{job,task,out:"",busy:true,until:0});select(w);
+ const put=t=>{if(a.job!==job)return;a.out=t;if(S.sel===w)paint()};
+ try{
+  sample=await ready;
+  if(!sample){put("Claude is not available in this view. Open this page in claude.ai and sign in to get real work.");return}
+  const r=await sample(P[w].role+" Keep it short. Task: "+task,{onText:({text})=>put(text),cache:false});
+  put(r.text);
+ }catch(e){put((e.text||"")+"\n\nCould not finish ("+(e.code||"error")+"). Give the task again in a minute.")}
+ finally{if(a.job===job)a.until=Date.now()+8000}
+}
+P.forEach((p,w)=>{const o=document.createElement("option");o.value=w;o.textContent=p.name;$("who").append(o);const b=document.createElement("button");b.type="button";b.onclick=()=>select(w);$("team").append(b)});
+Object.keys(VIEWS).forEach(n=>{const b=document.createElement("button");b.type="button";b.textContent=n;b.onclick=()=>view(n);$("views").append(b)});
+[14,24,35,85].forEach(mm=>{const b=document.createElement("button");b.type="button";b.dataset.mm=mm;b.textContent=mm+"mm lens";b.onclick=()=>view(current,mm);$("lens").append(b)});
+function start(d){
+ if(d?.agents){S.sel=d.sel;d.agents.forEach((a,i)=>{A[i]=a;if(a.busy&&!a.until)a.until=Date.now()})}
+ $("form").onsubmit=e=>{e.preventDefault();const t=$("what").value.trim();if(!t)return;$("what").value="";run(+$("who").value,t)};
+ setInterval(()=>A.forEach((a,w)=>{if(a.busy&&a.until&&Date.now()>a.until){a.busy=false;if(S.sel===w)paint()}}),1000);
+ screen();team();
+ try{init3d();requestAnimationFrame(frame)}catch(e){$("stage").textContent="The 3D view could not start on this device. You can still give tasks below.";$("stage").style.color="#fff"}
+}
+window.claude?.hot?.snapshot(()=>S);
+window.claude?.hot?.ready?window.claude.hot.ready(start):start(window.claude?.hot?.data??{});
+</script>
+</body>
+</html>
