@@ -1,0 +1,6 @@
+{
+  "name": "my-agent-office",
+  "private": true,
+  "type": "module",
+  "dependencies": { "@vercel/functions": "^3.0.0" }
+}
