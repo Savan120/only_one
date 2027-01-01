@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>My Agent Office</title>
-<meta name="claude:search" content="A real-time 3D office you can rotate and zoom, with seven Claude agents: four developers, a sales person, a GitHub manager, and a Discord and email writer. Give a task and read the work on their computer screen. Free agents go to the pantry or gaming room.">
+<meta name="claude:search" content="A real-time 3D office you can rotate and zoom, with seven AI agents: four developers, a sales person, a GitHub manager, and a Discord and email writer. Give a task and read the work on their computer screen. Free agents go to the pantry or gaming room.">
 <style>
 :root{--bg:#f3f1ec;--card:#fff;--ink:#1d2721;--mute:#5d675f;--line:#d8d5cc;--acc:#3f6b52}
 @media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#121613;--card:#1b211d;--ink:#e9ede9;--mute:#9ca89f;--line:#323b34;--acc:#8cc3a2;color-scheme:dark}}
@@ -33,7 +33,7 @@ button[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var
 .wr{border-top:1px solid #2c313a;padding:10px 14px;background:#20242c}.wr p{margin:0 0 7px;font-size:13px;color:#c7d0de}.wr textarea{width:100%;min-height:76px;max-height:170px;resize:vertical;font:inherit;border:1px solid;border-radius:8px;padding:9px}
 .play{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:10px;padding:10px;min-width:0;background:#07080d}.play canvas{max-width:100%;max-height:calc(100% - 50px);border-radius:8px}
 .idle{margin:auto;text-align:center;padding:24px;max-width:420px;color:#b5bfcd}.idle b{display:block;color:#fff;font-size:17px;margin-bottom:6px}.doc .idle{color:#3e4856}.doc .idle b{color:#1c222b}
-@media(max-width:640px){#stage.near{height:min(82vh,700px)}.tag{font-size:9px;padding:1px 5px;border-radius:6px}.ed{grid-template-columns:1fr}.ed nav{display:none}.ch{grid-template-columns:1fr}.ch nav{display:none}#pc .top select{display:block}.top b{display:none}.top label{margin-left:0}#pcs{font-size:11.5px}}
+@media(max-width:640px){#stage.near{height:min(82vh,700px)}.tag{font-size:9px;padding:1px 5px;border-radius:6px}.ed{grid-template-columns:1fr}.ed nav{display:none}.ch{grid-template-columns:1fr}.ch nav{display:none}#who,#ai{flex:1;min-width:0}#pc .top select{display:block}.top b{display:none}.top label{margin-left:0}#pcs{font-size:11.5px}}
 @media(prefers-reduced-motion:reduce){#pc,.cur:after{animation:none}}
 #dc{margin-top:16px;border:1px solid var(--line);background:var(--card);border-radius:14px;padding:14px}#dc h2{margin:0;font-size:1.1rem}#dc select{flex:1;min-width:200px}#dc a{align-self:center;color:var(--acc);font-weight:600;padding:8px 2px}#dc .mute:empty{display:none}
 [hidden]{display:none!important}button:disabled{opacity:.55;cursor:default}
@@ -54,6 +54,7 @@ button[aria-pressed=true]{border-color:var(--acc);box-shadow:inset 0 0 0 1px var
 <div class="row" id="team"></div>
 <form class="row" id="form">
  <select id="who" aria-label="Agent"></select>
+ <select id="ai" aria-label="AI for this agent" hidden></select>
  <input id="what" aria-label="Task" placeholder="Give a task, example: Write a welcome message for new Discord members" required>
  <button>Give task</button>
 </form>
@@ -358,8 +359,11 @@ function frame(now){
  if(fly){const k=1-Math.exp(-dt*4);camera.position.lerp(fly.pos,k);controls.target.lerp(fly.target,k);if(camera.position.distanceTo(fly.pos)<.02)fly=null}
  controls.update();renderer.render(scene,camera);requestAnimationFrame(frame);
 }
-function select(w){S.sel=w;$("who").value=w;team();if(zoom!==null&&zoom!==w){body_(true);zoom=w;drawPC()}}
-function team(){P.forEach((p,w)=>{const b=$("team").children[w];if(!b)return;b.textContent=p.name+": "+(people[w].status||"At desk").toLowerCase();b.setAttribute("aria-pressed",S.sel===w)})}
+/* Every agent has its own AI. They are spread over the AIs you have until you choose. */
+let AI=[];const aiOf=w=>{let id="";try{id=localStorage.getItem("ai"+w)||""}catch{}return AI.find(x=>x.id===id)||AI[w%AI.length]||{id:"",name:""}};
+function aiShow(){const s=$("ai");s.hidden=!AI.length;s.replaceChildren(...AI.map(x=>{const o=document.createElement("option");o.value=x.id;o.textContent=x.name;return o}));s.value=aiOf(S.sel).id;people.forEach((a,w)=>{if(a.tag)a.tag.firstChild.textContent=P[w].short+(AI.length?" · "+aiOf(w).name:"")});team();drawSoon()}
+function select(w){S.sel=w;$("who").value=w;$("ai").value=aiOf(w).id;team();if(zoom!==null&&zoom!==w){body_(true);zoom=w;drawPC()}}
+function team(){P.forEach((p,w)=>{const b=$("team").children[w];if(!b)return;b.textContent=p.name+(AI.length?" ("+aiOf(w).name+")":"")+": "+(people[w].status||"At desk").toLowerCase();b.setAttribute("aria-pressed",S.sel===w)})}
 
 /* ---- the screens ---- */
 const APP=KIND.map(k=>({code:"Code editor",doc:"Document",notes:"Repository notes",chat:"Chat"})[k]),EXT={js:"js",javascript:"js",ts:"ts",typescript:"ts",python:"py",py:"py",html:"html",css:"css",json:"json",java:"java",dart:"dart",php:"php",sql:"sql",bash:"sh",sh:"sh",jsx:"jsx",tsx:"tsx",c:"c",cpp:"cpp",go:"go",yaml:"yml",xml:"xml",kotlin:"kt"};
@@ -386,7 +390,7 @@ const stay=(box,fn)=>{const low=box.scrollHeight-box.scrollTop-box.clientHeight<
 const actions=w=>{const a=A[w],d=el("div","act");if(!a.out||a.busy&&!a.until||a.bad)return d;d.append(btn("Copy all",b=>navigator.clipboard.writeText(a.out).then(()=>b.textContent="Copied",()=>b.textContent="Could not copy")));if(SITE)d.append(btn("Send to Discord",b=>sendDiscord(a.out,b),"go"));return d};
 function drawPC(){
  if(zoom===null||$("pc").hidden)return;if(machine(zoom)){const q=machine(zoom),b=$("pcb");if(pcShown!==zoom){pcShown=zoom;const d=el("div","play");d.append(q.c,el("div","act"));b.replaceChildren(d)}barKey="";return gameBar()}
- const w=zoom,a=A[w],writing=a.busy&&!a.until;$("pct").textContent=P[w].name+": "+APP[w];
+ const w=zoom,a=A[w],writing=a.busy&&!a.until;$("pct").textContent=P[w].name+": "+APP[w]+(AI.length?" · "+aiOf(w).name:"");
  $("pcs").textContent=w===3&&(C.state||C.channel)?C.state||"#"+chanName():writing?a.out?"Writing now":"Thinking":a.bad?"Stopped":a.out?"Done":people[w].status||"";
  const box=$("pcb");if(pcShown!==w+"|"+(w===3?C.on:!!a.task)){box.replaceChildren();pcShown=w+"|"+(w===3?C.on:!!a.task);tab=null}
  if(w===3&&SITE)return drawChat(box);
@@ -434,7 +438,7 @@ async function refresh(){
 async function write(to,task,auto){
  if(C.writing)return false;if(!C.channel){say("Connect and choose a channel first.");return false}
  const a=A[3],who=C.list.find(x=>x.id===to);Object.assign(C,{writing:true,to:to||null,draft:""});Object.assign(a,{job:(a.job||0)+1,task:task||"Reply to "+(who?who.who:"the chat"),out:"",busy:true,until:0,bad:false});state("Reading "+C.list.length+" messages");let ok=false;
- try{await office("reply",{channel:C.channel,to,task,auto},t=>{if(auto&&"SKIP".startsWith(t.trim().slice(0,4)))return;C.draft=t;state(who?"Writing to "+who.who:"Writing a message")});
+ try{await office("reply",{channel:C.channel,to,task,auto,ai:aiOf(3).id},t=>{if(auto&&"SKIP".startsWith(t.trim().slice(0,4)))return;C.draft=t;state(who?"Writing to "+who.who:"Writing a message")});
   ok=!!C.draft.trim();C.draft=C.draft.trim();a.out=C.draft;if(!auto)state("Ready. Check it, then press Send")}
  catch(e){C.draft="";C.to=null;a.bad=true;a.out=e.message;state(e.message);if(auto)setAuto(false)}
  C.writing=false;a.until=Date.now()+6000;drawSoon();return ok}
@@ -460,13 +464,14 @@ async function office(action,data={},live){
 const say=t=>$("dcmsg").textContent=t;
 async function connect(){
  say("Connecting...");
- try{const d=await office("channels");try{sessionStorage.setItem("office",pass)}catch{}
+ try{AI=(await office("hello")).ais;try{sessionStorage.setItem("office",pass)}catch{}$("dcform").hidden=true;aiShow();
+  const d=await office("channels");
   $("invite").href=d.invite;$("chan").replaceChildren(...d.channels.map(c=>{const o=document.createElement("option");o.value=c.id;o.textContent=c.server+" # "+c.name;return o}));
   let old;try{old=localStorage.getItem("chan")}catch{}if(d.channels.some(c=>c.id===old))$("chan").value=old;
   $("chan").hidden=!d.channels.length;$("dcform").hidden=true;$("dcon").hidden=false;
   C.on=true;C.channels=d.channels;if(d.channels.length)openChannel($("chan").value);drawSoon();
   say(d.channels.length?"Connected. Click the Discord agent's computer to see this chat.":"The bot is not in a server yet. Add it, then reload this page.")
- }catch(e){say(e.message)}}
+ }catch(e){say(AI.length&&pass?"The agents are ready with "+AI.map(x=>x.name).join(", ")+". Discord is not: "+e.message:e.message)}}
 async function sendDiscord(text,b){
  if(!$("chan").value){$("dc").scrollIntoView({behavior:"smooth"});$("pw").focus({preventScroll:true});return say("Connect and choose a channel first.")}
  b.disabled=true;b.textContent="Sending...";
@@ -482,7 +487,7 @@ async function run(w,task){
  const a=A[w],job=(a.job||0)+1;Object.assign(a,{job,task,out:"",busy:true,until:0,bad:false});openPC(w);
  const put=t=>{if(a.job!==job)return;a.out=t;drawSoon()};
  try{
-  if(SITE){await office("ask",{agent:w,task},put);return}
+  if(SITE){await office("ask",{agent:w,task,ai:aiOf(w).id},put);return}
   sample=await ready;
   if(!sample){put("Claude is not available in this view. Open this page in claude.ai and sign in to get real work.");return}
   const r=await sample(P[w].role+" Keep it short. Task: "+task,{onText:({text})=>put(text),cache:false});
@@ -497,7 +502,7 @@ function start(d){
  if(d?.agents){S.sel=d.sel;d.agents.forEach((a,i)=>{A[i]=a;if(a.busy&&!a.until)a.until=Date.now()})}
  $("form").onsubmit=e=>{e.preventDefault();const t=$("what").value.trim();if(!t)return;$("what").value="";const w=+$("who").value;if(w===3&&SITE&&C.on&&C.channel){openPC(3);write("",t)}else run(w,t)};
  setInterval(()=>A.forEach((a,w)=>{if(a.busy&&a.until&&Date.now()>a.until){a.busy=false;drawSoon()}}),1000);
- $("pcback").onclick=closePC;addEventListener("keydown",e=>{if(e.key==="Escape")closePC()});$("who").onchange=()=>select(+$("who").value);team();
+ $("pcback").onclick=closePC;$("ai").onchange=()=>{try{localStorage.setItem("ai"+S.sel,$("ai").value)}catch{}aiShow()};addEventListener("keydown",e=>{if(e.key==="Escape")closePC()});$("who").onchange=()=>select(+$("who").value);team();
  try{init3d();requestAnimationFrame(frame)}catch(e){renderer=null;const m=document.createElement("p");m.textContent="The 3D view could not start on this device. You can still give tasks and open the screens below.";m.style.cssText="color:#fff;padding:16px";$("stage").prepend(m)}
 }
 window.claude?.hot?.snapshot(()=>S);

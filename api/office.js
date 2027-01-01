@@ -1,5 +1,5 @@
-// Used by the office page. Every call needs OFFICE_PASSWORD, because it spends your Claude credit or posts in your server.
-import { AGENTS, APP_ID, Say, discord, message, passwordOk, split, writeClaude } from './_lib.js';
+// Used by the office page. Every call needs OFFICE_PASSWORD, because it uses your AI key or posts in your server.
+import { AGENTS, APP_ID, Say, discord, message, passwordOk, ready, split, write } from './_lib.js';
 
 export const config = { maxDuration: 60 };
 
@@ -22,10 +22,12 @@ async function chat(channel) {
 }
 
 const ACTIONS = {
-  async ask({ agent, task }) {
+  /** Says which AIs are ready. Works without Discord too. */
+  async hello() { return { ais: ready() }; },
+  async ask({ agent, task, ai }) {
     const a = AGENTS[agent], t = String(task || '').trim();
     if (!a || !t || t.length > 4000) throw new Say('Write a task of up to 4000 characters.');
-    return live(writeClaude(a.role + ' Keep it short.', t));
+    return live(write(a.role + ' Keep it short.', t, ai));
   },
   async channels() {
     const out = [];
@@ -40,7 +42,7 @@ const ACTIONS = {
     return { messages: l, blind: people.length > 0 && people.every(m => !m.text && !m.files && !m.other) };
   },
   /** Reads the chat and writes a reply. Nothing is sent from here. */
-  async reply({ channel, to, task, auto }) {
+  async reply({ channel, to, task, auto, ai }) {
     const l = await chat(channel), target = l.find(m => m.id === String(to || ''));
     if (to && !target) throw new Say('That message is no longer in the latest messages.');
     if (!target && !String(task || '').trim()) throw new Say('Choose a message or write a task.');
@@ -49,7 +51,7 @@ const ACTIONS = {
       (auto ? ' If the message needs no answer from the assistant, for example when members talk to each other, output exactly SKIP.' : '');
     const text = 'Chat, oldest first:\n' + JSON.stringify(l.map(m => ({ from: m.who + (m.bot ? ' (bot)' : ''), text: m.text.slice(0, 700), ...(m.to && { replyTo: m.to }) }))) +
       (target ? '\n\nAnswer this message from ' + JSON.stringify(target.who) + ': ' + JSON.stringify(target.text) : '') + (task ? '\n\nThe owner of the server asks you to: ' + String(task).slice(0, 2000) : '');
-    return live(writeClaude(system, text));
+    return live(write(system, text, ai));
   },
   async send({ channel, text, to }) {
     channelId(channel);
@@ -65,7 +67,8 @@ const ACTIONS = {
       default_member_permissions: '0', contexts: [0], integration_types: [0],
       options: [
         { name: 'agent', description: 'Who should do it', type: 3, required: true, choices: AGENTS.map((a, i) => ({ name: a.name, value: String(i) })) },
-        { name: 'task', description: 'What to do', type: 3, required: true, max_length: 1500 }
+        { name: 'task', description: 'What to do', type: 3, required: true, max_length: 1500 },
+        ...(ready().length > 1 ? [{ name: 'ai', description: 'Which AI answers', type: 3, required: false, choices: ready().map(a => ({ name: a.name, value: a.id })) }] : [])
       ]
     }]);
     const url = `https://${new URL(request.url).host}/api/discord`;

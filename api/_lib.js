@@ -20,40 +20,89 @@ export const AGENTS = [
 /** An error whose text may be shown to the person. */
 export class Say extends Error {}
 
-/** Claude's answer as it is being written. Problems before the first word are thrown, later ones end the text with a note. */
-export async function* writeClaude(system, task) {
-  const key = process.env.ANTHROPIC_API_KEY;
-  if (!key) throw new Say('ANTHROPIC_API_KEY is missing in Vercel. Add it, then redeploy.');
-  const r = await fetch('https://api.anthropic.com/v1/messages', {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', 'x-api-key': key.trim(), 'anthropic-version': '2023-06-01' },
-    body: JSON.stringify({ model: process.env.CLAUDE_MODEL || 'claude-haiku-5-5', max_tokens: 6000, stream: true, system, messages: [{ role: 'user', content: task }] }),
-    signal: AbortSignal.timeout(54000)
-  });
-  if (r.status === 401) throw new Say('Claude did not accept ANTHROPIC_API_KEY. Check it in Vercel.');
-  if (r.status === 429 || r.status === 529) throw new Say('Claude is busy. Try again in a minute.');
-  if (!r.ok) throw new Say('Claude could not answer: ' + ((await r.json().catch(() => ({}))).error?.message || 'error ' + r.status));
-  const read = new TextDecoder(); let rest = '', any = false;
+const env = k => (process.env[k] || '').trim();
+/** AIs that share one request format. */
+const same = (name, key, model, url) => ({
+  name, key, ask: (system, task, k) => ({
+    url, headers: { authorization: 'Bearer ' + k },
+    body: { model: env(key.replace('API_KEY', 'MODEL')) || model, max_tokens: 8000, stream: true, messages: [{ role: 'system', content: system }, { role: 'user', content: task }] }
+  }),
+  read: d => { const c = d.choices?.[0]; return { text: typeof c?.delta?.content === 'string' ? c.delta.content : '', cut: c?.finish_reason === 'length', blocked: c?.finish_reason === 'content_filter' }; }
+});
+/** Each one works as soon as its key is in Vercel. Limits that include the model's own thinking are higher. */
+const AIS = {
+  gemini: {
+    name: 'Gemini', key: 'GEMINI_API_KEY',
+    ask: (system, task, k) => ({
+      url: `https://generativelanguage.googleapis.com/v1beta/models/${env('GEMINI_MODEL') || 'gemini-flash-latest'}:streamGenerateContent?alt=sse`, headers: { 'x-goog-api-key': k },
+      body: { systemInstruction: { parts: [{ text: system }] }, contents: [{ role: 'user', parts: [{ text: task }] }], generationConfig: { maxOutputTokens: 16000 } }
+    }),
+    read: d => { const c = d.candidates?.[0]; return { text: (c?.content?.parts || []).filter(x => x.text && !x.thought).map(x => x.text).join(''), cut: c?.finishReason === 'MAX_TOKENS', blocked: !!d.promptFeedback?.blockReason || ['SAFETY', 'PROHIBITED_CONTENT', 'BLOCKLIST'].includes(c?.finishReason) }; }
+  },
+  claude: {
+    name: 'Claude', key: 'ANTHROPIC_API_KEY',
+    ask: (system, task, k) => ({
+      url: 'https://api.anthropic.com/v1/messages', headers: { 'x-api-key': k, 'anthropic-version': '2023-06-01' },
+      body: { model: env('CLAUDE_MODEL') || 'claude-haiku-5-5', max_tokens: 6000, stream: true, system, messages: [{ role: 'user', content: task }] }
+    }),
+    read: d => ({ text: d.type === 'content_block_delta' && d.delta.type === 'text_delta' ? d.delta.text : '', cut: d.type === 'message_delta' && d.delta.stop_reason === 'max_tokens', blocked: d.type === 'message_delta' && d.delta.stop_reason === 'refusal' })
+  },
+  chatgpt: {
+    name: 'ChatGPT', key: 'OPENAI_API_KEY',
+    ask: (system, task, k) => ({
+      url: 'https://api.openai.com/v1/responses', headers: { authorization: 'Bearer ' + k },
+      body: { model: env('OPENAI_MODEL') || 'gpt-6-luna', instructions: system, input: task, max_output_tokens: 16000, stream: true, store: false }
+    }),
+    read: d => {
+      if (d.type === 'response.failed') throw new Error(d.response?.error?.message);
+      return { text: d.type === 'response.output_text.delta' ? d.delta : '', cut: d.type === 'response.incomplete', blocked: d.type === 'response.refusal.done' };
+    }
+  },
+  grok: same('Grok', 'XAI_API_KEY', 'grok-4.7', 'https://api.x.ai/v1/chat/completions'),
+  deepseek: same('DeepSeek', 'DEEPSEEK_API_KEY', 'deepseek-flash', 'https://api.deepseek.com/chat/completions'),
+  mistral: same('Mistral', 'MISTRAL_API_KEY', 'mistral-small-latest', 'https://api.mistral.ai/v1/chat/completions')
+};
+/** The AIs that have a key, without the keys. */
+export const ready = () => Object.keys(AIS).filter(id => env(AIS[id].key)).map(id => ({ id, name: AIS[id].name }));
+
+/** The answer as it is being written. Problems before the first word are thrown, later ones end the text with a note. */
+export async function* write(system, task, id) {
+  const first = ready()[0];
+  if (!first) throw new Say('No AI key is in Vercel yet. Add GEMINI_API_KEY, ANTHROPIC_API_KEY or OPENAI_API_KEY, then redeploy.');
+  const ai = AIS[Object.hasOwn(AIS, String(id)) ? id : first.id], key = env(ai.key);
+  if (!key) throw new Say(`${ai.key} is missing in Vercel. Add it, then redeploy, or choose another AI.`);
+  const q = ai.ask(system, task, key);
+  const r = await fetch(q.url, { method: 'POST', headers: { 'content-type': 'application/json', ...q.headers }, body: JSON.stringify(q.body), signal: AbortSignal.timeout(54000) });
+  if (!r.ok) {
+    const e = await r.json().catch(() => ({})), why = e.error?.message || e.message || (typeof e.error === 'string' ? e.error : '') || 'error ' + r.status;
+    if (r.status === 401 || /api key/i.test(why)) throw new Say(`${ai.name} did not accept ${ai.key}. Check it in Vercel, then redeploy.`);
+    if (r.status === 402 || /quota|credit|balance|billing/i.test(why)) throw new Say(`${ai.name} has reached the limit or credit of this key. Wait a minute and try again. If it stays, check billing there or choose another AI.`);
+    if (r.status === 429) throw new Say(`${ai.name}'s limit is reached for now. Try again in a minute. If it stays, the daily limit of your key is used up.`);
+    if (r.status >= 500) throw new Say(`${ai.name} is busy. Try again in a minute.`);
+    throw new Say(`${ai.name} could not answer: ${why}`);
+  }
+  const read = new TextDecoder(); let rest = '', any = false, blocked = false;
   try {
     for await (const chunk of r.body) {
       rest += read.decode(chunk, { stream: true });
       const lines = rest.split('\n'); rest = lines.pop();
       for (const l of lines) {
-        if (!l.startsWith('data:')) continue;
-        const d = JSON.parse(l.slice(5));
-        if (d.type === 'content_block_delta' && d.delta.type === 'text_delta') { any = true; yield d.delta.text; }
-        if (d.type === 'message_delta' && d.delta.stop_reason === 'max_tokens') yield '\n\n(The answer was longer and was cut here.)';
-        if (d.type === 'error') throw new Error(d.error?.message);
+        if (!l.startsWith('data:') || l.includes('[DONE]')) continue;
+        const raw = JSON.parse(l.slice(5)); if (raw.error || raw.type === 'error') throw new Error('stopped');
+        const d = ai.read(raw);
+        if (d.text) { any = true; yield d.text; }
+        if (d.cut && any) yield '\n\n(The answer was longer and was cut here.)';
+        if (d.blocked) blocked = true;
       }
     }
   } catch (e) {
-    if (!any) throw new Say('Claude stopped before answering. Try again in a minute.');
+    if (!any) throw new Say(`${ai.name} stopped before answering. Try again in a minute.`);
     yield '\n\n(The answer stopped here. Give the task again to get the rest.)';
   }
-  if (!any) throw new Say('Claude gave no answer to this task.');
+  if (!any) throw new Say(blocked ? `${ai.name} refused this task. Word it differently.` : `${ai.name} gave no answer. Try again, or make the task smaller.`);
 }
-export async function askClaude(agent, task) {
-  let t = ''; for await (const x of writeClaude(agent.role + ' Keep it short.', task)) t += x; return t.trim();
+export async function answer(agent, task, id) {
+  let t = ''; for await (const x of write(agent.role + ' Keep it short.', task, id)) t += x; return t.trim();
 }
 
 export async function discord(method, path, body, auth = true) {
